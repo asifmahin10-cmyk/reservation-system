@@ -1,24 +1,93 @@
 import os
 import psycopg2
-from fastapi import FastAPI, HTTPException
+from psycopg2.extras import RealDictCursor
+from fastapi import FastAPI, Request, status
+from fastapi.responses import JSONResponse
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, Field
 
 app = FastAPI()
+
 def get_db_connection():
     db_url = os.environ.get("DATABASE_URL")
-    if not db_url:
-        raise HTTPException(status_code=500, detail="DATABASE_URL is not set")
-    return psycopg2.connect(db_url)
+    return psycopg2.connect(db_url, cursor_factory=RealDictCursor)
+
+def init_db():
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("""
+            CREATE TABLE IF NOT EXISTS rooms (
+                id SERIAL PRIMARY KEY,
+                name TEXT UNIQUE NOT NULL,
+                capacity INTEGER NOT NULL CHECK (capacity > 0)
+            );
+        """)
+        conn.commit()
+        cur.close()
+    finally:
+        conn.close()
+
+@app.on_event("startup")
+def startup():
+    init_db()
+
+# Override FastAPI's default 422 error so invalid JSON returns 400 in a custom shape
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError):
+    return JSONResponse(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        content={
+            "error": {
+                "code": "INVALID_INPUT",
+                "message": "Invalid or missing request fields."
+            }
+        },
+    )
+
+class RoomCreate(BaseModel):
+    name: str = Field(..., min_length=1)
+    capacity: int = Field(..., gt=0)
 
 @app.get("/health")
 def health():
     return {"status": "ok"}
 
-@app.get("/db-check")
-def db_check():
+@app.post("/rooms", status_code=status.HTTP_201_CREATED)
+def create_room(room: RoomCreate):
     conn = get_db_connection()
-    cur = conn.cursor()
-    cur.execute("SELECT 1;")
-    result = cur.fetchone()[0]
-    cur.close()
-    conn.close()
-    return {"database": "connected", "result": result}
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            "INSERT INTO rooms (name, capacity) VALUES (%s, %s) RETURNING id, name, capacity;",
+            (room.name, room.capacity),
+        )
+        new_room = cur.fetchone()
+        conn.commit()
+        cur.close()
+        return new_room
+    except psycopg2.errors.UniqueViolation:
+        conn.rollback()
+        return JSONResponse(
+            status_code=status.HTTP_409_CONFLICT,
+            content={
+                "error": {
+                    "code": "DUPLICATE_ROOM",
+                    "message": f"Room '{room.name}' already exists."
+                }
+            },
+        )
+    finally:
+        conn.close()
+
+@app.get("/rooms")
+def list_rooms():
+    conn = get_db_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT id, name, capacity FROM rooms ORDER BY id ASC;")
+        rooms = cur.fetchall()
+        cur.close()
+        return {"rooms": rooms}
+    finally:
+        conn.close()
