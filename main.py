@@ -1,6 +1,13 @@
-from fastapi import FastAPI
+import os
+import psycopg2
+from fastapi import FastAPI, HTTPException
 
 app = FastAPI()
+def get_db_connection():
+    db_url = os.environ.get("DATABASE_URL")
+    if not db_url:
+        raise HTTPException(status_code=500, detail="DATABASE_URL is not set")
+    return psycopg2.connect(db_url)
 
 @app.get("/health")
 def health():
