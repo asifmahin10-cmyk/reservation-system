@@ -58,6 +58,22 @@ def create_room(room: RoomCreate):
     conn = get_db_connection()
     try:
         cur = conn.cursor()
+
+        # 1. Check if the room name already exists BEFORE inserting
+        cur.execute("SELECT id FROM rooms WHERE name = %s;", (room.name,))
+        if cur.fetchone():
+            cur.close()
+            return JSONResponse(
+                status_code=status.HTTP_409_CONFLICT,
+                content={
+                    "error": {
+                        "code": "DUPLICATE_ROOM",
+                        "message": f"Room '{room.name}' already exists."
+                    }
+                },
+            )
+
+        # 2. Only insert (and increase id) if the name is not a duplicate
         cur.execute(
             "INSERT INTO rooms (name, capacity) VALUES (%s, %s) RETURNING id, name, capacity;",
             (room.name, room.capacity),
@@ -67,6 +83,7 @@ def create_room(room: RoomCreate):
         cur.close()
         return new_room
     except psycopg2.errors.UniqueViolation:
+        # Safety net if two identical requests arrive at the exact same millisecond
         conn.rollback()
         return JSONResponse(
             status_code=status.HTTP_409_CONFLICT,
