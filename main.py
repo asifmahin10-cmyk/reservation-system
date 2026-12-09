@@ -49,7 +49,7 @@ class RoomCreate(BaseModel):
     name: str = Field(..., min_length=1)
     capacity: int = Field(..., gt=0)
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health():
     return {"status": "ok"}
 
